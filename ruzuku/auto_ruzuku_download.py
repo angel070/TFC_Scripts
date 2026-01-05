@@ -9,34 +9,34 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, NoSuchElementException
 import requests
+import openpyxl
+from openpyxl.styles import Font, Alignment
 
 # ==============================================================================
 # --- Configuration ---
 # ==============================================================================
 load_dotenv()
 
-SHOW_BROWSER = os.getenv("SHOW_BROWSER", "False").lower() in ("true", "1", "t")
+SHOW_BROWSER = os.getenv("SHOW_BROWSER", "False").lower() in ("true", "1", "yes", "on", "y", "t", "enable", "enabled", "yeah")
 LOGIN_URL = os.getenv("LOGIN_URL")
 CLAIMS_URL = os.getenv("CLAIMS_URL")
 USERNAME = os.getenv("SCRIPT_USERNAME")
 PASSWORD = os.getenv("SCRIPT_PASSWORD")
-START_DATE_STR = "12/01/2025"
-END_DATE_STR = "12/31/2025"
+START_DATE_STR = os.getenv("START_DATE_STR")
+END_DATE_STR = os.getenv("END_DATE_STR")
 
-# --- Create a dynamic output directory based on the end date ---
 try:
     end_date_obj = datetime.strptime(END_DATE_STR, "%m/%d/%Y")
-    # Format as YYYY-MM-DD for clean sorting
     output_dir_name = f"invoices_{end_date_obj.strftime('%Y-%m-%d')}"
 except ValueError:
-    output_dir_name = "invoices_downloaded" # Fallback name
+    output_dir_name = "invoices_downloaded"
 
 os.makedirs(output_dir_name, exist_ok=True)
 print(f"PDFs will be saved in: '{output_dir_name}/'")
 
 # ==============================================================================
 
-# --- Helper Function to Force Date Values ---
+
 def force_set_date(driver, element_id, date_value):
     """Sets value via JS and triggers necessary browser events."""
     try:
@@ -52,103 +52,161 @@ def force_set_date(driver, element_id, date_value):
         print(f"Error: Could not find the date input with ID '{element_id}'")
         raise
 
-# --- Selenium Setup ---
-options = webdriver.ChromeOptions()
+def generate_summary_excel(data, directory):
+    """Creates a formatted Excel summary from the collected data."""
+    if not data:
+        print("No data collected, skipping Excel summary generation.")
+        return
 
-if not SHOW_BROWSER:
-    options.add_argument("--headless=new")
-driver = webdriver.Chrome(options=options)
-wait = WebDriverWait(driver, 30)
+    print("\n--- Generating Excel Summary ---")
+    
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Download Summary"
+    
+    headers = ["S/N", "Date", "Entity", "Value"]
+    ws.append(headers)
+    
+    for cell in ws["1:1"]:
+        cell.font = Font(bold=True)
+        cell.alignment = Alignment(horizontal="center")
+
+    for item in data:
+        ws.append([item["S/N"], item["Date"], item["Entity"], item["Value"]])
+
+    total_value = sum(item['Value'] for item in data)
+    
+    total_row_num = len(data) + 2
+    ws.append(["", "", "Total", total_value])
+    for cell in ws[f"{total_row_num}:{total_row_num}"]:
+        cell.font = Font(bold=True)
+    
+    value_column = ws['D']
+    for cell in value_column:
+        cell.number_format = '#,##0'
+        
+    for col in ws.columns:
+        max_length = 0
+        column = col[0].column_letter
+        for cell in col:
+            try:
+                if len(str(cell.value)) > max_length:
+                    max_length = len(cell.value)
+            except:
+                pass
+        adjusted_width = (max_length + 2)
+        ws.column_dimensions[column].width = adjusted_width
+
+    excel_filename = f"summary_{os.path.basename(directory)}.xlsx"
+    filepath = os.path.join(directory, excel_filename)
+    wb.save(filepath)
+    print(f"Excel summary saved successfully as '{filepath}'")
+
+
+driver = None
+summary_data_for_excel = []
 
 try:
-    # --- 1. Login ---
+    options = webdriver.ChromeOptions()
+    options.add_argument("--headless=new")
+    driver = webdriver.Chrome(options=options)
+    wait = WebDriverWait(driver, 30)
+
     print("Logging in...")
     driver.get(LOGIN_URL)
     wait.until(EC.visibility_of_element_located((By.ID, "username"))).send_keys(USERNAME)
     driver.find_element(By.ID, "password").send_keys(PASSWORD)
     wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button[type='submit']"))).click()
     wait.until(EC.url_changes(LOGIN_URL))
-    print("✅ Login successful.")
+    print("Login successful.")
 
-    # --- 2. Navigate and Filter ---
     print("Navigating to claims page and applying filters...")
     driver.get(CLAIMS_URL)
     wait.until(EC.visibility_of_element_located((By.ID, "from_date")))
     force_set_date(driver, "from_date", START_DATE_STR)
     force_set_date(driver, "to_date", END_DATE_STR)
     
-    # --- 3. Trigger Search and Wait for Results ---
     print("Triggering search...")
     driver.execute_script("searchTable();")
-    time.sleep(0.5) # Crucial pause to allow the 'processing' indicator to appear
+    time.sleep(0.5)
     wait.until(EC.invisibility_of_element_located((By.ID, "main_datatable_processing")))
-    print("✅ Filtered results are loaded.")
+    print("Filtered results are loaded.")
 
-    # --- 4. Prepare for Downloading ---
     session = requests.Session()
     for cookie in driver.get_cookies():
         session.cookies.set(cookie['name'], cookie['value'])
 
-    # --- 5. Loop Through All Pages and Download Invoices ---
     page_number = 1
+    total_downloaded = 0
     while True:
         print(f"\n--- Processing Page {page_number} ---")
-        
-        # Give the table a moment to be fully interactive
         time.sleep(1)
         
         table = driver.find_element(By.ID, "main_datatable")
         rows = table.find_elements(By.XPATH, ".//tbody/tr")
         
         if len(rows) == 1 and "No matching records found" in rows[0].text:
-            print("No invoices found to download.")
             break
         
-        print(f"Found {len(rows)} rows on this page.")
         for row in rows:
             try:
-                # Extract the entity name for the filename
-                entity_cell = row.find_element(By.XPATH, "./td[4]")
-                entity_name = entity_cell.text.split('[')[0].strip()
-                # Sanitize the filename to remove invalid characters
-                safe_filename = re.sub(r'[\\/*?:"<>|]', "", entity_name) + ".pdf"
+                cols = row.find_elements(By.TAG_NAME, "td")
                 
-                # Get the PDF download link
-                print_button_link = row.find_element(By.CSS_SELECTOR, "a.btn-warning i.fa-print").find_element(By.XPATH, "..")
-                pdf_url = print_button_link.get_attribute("href")
+                sn = cols[0].text
+                date = cols[1].text
+                value_str = ""
+                for _ in range(5):
+                    value_str = cols[10].text
+                    if value_str:
+                        break
+                    time.sleep(0.4)
                 
+                value = int(value_str.replace(",", "")) if value_str.strip() else 0
+
+                entity_cell_html = cols[3].get_attribute('innerHTML')
+                entity_name = entity_cell_html.split('<br>')[0].strip()
+                clean_name = entity_name.replace('\n', ' ').replace('\r', ' ')
+                safe_filename = re.sub(r'[\\/*?:"<>|]', "", clean_name) + ".pdf"
+                
+                summary_data_for_excel.append({
+                    "S/N": sn,
+                    "Date": date,
+                    "Entity": entity_name,
+                    "Value": value
+                })
+
+                pdf_url = row.find_element(By.CSS_SELECTOR, "a.btn-warning").get_attribute("href")
                 filepath = os.path.join(output_dir_name, safe_filename)
                 
                 print(f"Downloading: {safe_filename}")
                 response = session.get(pdf_url, stream=True)
-                response.raise_for_status() # Raise an exception for bad status codes
+                response.raise_for_status()
                 
                 with open(filepath, "wb") as f:
                     for chunk in response.iter_content(chunk_size=8192):
                         f.write(chunk)
+                total_downloaded += 1
                         
             except Exception as e:
-                print(f"⚠️ Could not process a row. Error: {e}")
+                print(f"Could not process a row. Error: {e}")
 
-        # --- Check for the 'Next' button and navigate to the next page ---
         try:
             next_button_li = driver.find_element(By.ID, "main_datatable_next")
             if "disabled" in next_button_li.get_attribute("class"):
-                print("\nLast page reached. Download process complete.")
+                print("\nLast page reached.")
                 break
             else:
-                # Use a JS click for reliability to avoid interception
                 next_button_a = next_button_li.find_element(By.TAG_NAME, "a")
                 driver.execute_script("arguments[0].click();", next_button_a)
                 page_number += 1
-                # Wait for the table to refresh after pagination
                 time.sleep(0.5)
                 wait.until(EC.invisibility_of_element_located((By.ID, "main_datatable_processing")))
         except NoSuchElementException:
-            print("\nNo 'Next' button found. Assuming single page of results.")
             break
 
 finally:
-    print("Process finished. Closing browser.")
     if driver:
+        print(f"\nDownload process complete. Total files downloaded: {total_downloaded}")
+        generate_summary_excel(summary_data_for_excel, output_dir_name)
+        print("Closing browser.")
         driver.quit()
