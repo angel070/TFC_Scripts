@@ -2,11 +2,15 @@ import pandas as pd
 import json
 import re
 import os
+from dotenv import load_dotenv
 import requests
 from requests.auth import HTTPBasicAuth
 
+load_dotenv()
 
-token = "dQddXap1l_WfR-tnGLtbu6Y6BsdV9tr-u_cTgxHL7Fm5QUsP7VOFgM7d-AOQtyWYq3KqnJpKJsnRdFpeG01vOs2V_QHusWIz9Wy8IL32uDvE5umNqf-Cojf-K6K_Foi6"
+
+token = os.getenv("TOKEN")
+URL = os.getenv("URL")
 
 transporters = {
     "LUSUNGU": "3f7eefca-3e29-11f0-8ea2-051127d1cd34",
@@ -98,7 +102,7 @@ def read_and_convert_to_json(file_path):
 
 
 def get_url(namespace):
-    return f'https://ekilimo.kilimo.go.tz/gateway/ikmis-tfc-service/api/v1/{namespace}'
+    return f'{URL}{namespace}'
 
 
 def is_row_effectively_empty(row_series):
