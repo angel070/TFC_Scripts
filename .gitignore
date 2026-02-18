@@ -12,3 +12,9 @@
 *.pdf
 *.csv
 invoices*
+dist
+build
+*.egg-info/
+*.exe
+*.dll
+*.so

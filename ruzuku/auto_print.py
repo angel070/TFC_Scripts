@@ -1,63 +1,78 @@
-# print_pdfs_windows.py
-
 import os
 import subprocess
 import time
+import sys
 
-# --- CONFIGURATION: YOU MUST FILL THIS OUT ---
-
-# 1. The path to your Adobe Reader executable. Find it in your Program Files.
-#    Use double backslashes \\ in the path.
-ADOBE_READER_PATH = "C:\\Program Files\\Adobe\\Acrobat DC\\Acrobat\\Acrobat.exe"
-
-# 2. The EXACT name of your printer from Control Panel.
-PRINTER_NAME = "EPSON AM-C4000 Series" 
-
-# 3. The name of the folder where your PDFs are saved.
-#    This script assumes the folder is in the same directory as the script.
-PDF_FOLDER_NAME = "invoices_2025-12-31" 
-
-# --- END OF CONFIGURATION ---
-
-
-def print_all_pdfs_in_folder(pdf_folder, adobe_path, printer):
-    """
-    Finds all PDF files in a folder and sends them to the specified printer.
-    """
-    print(f"Searching for PDF files in '{pdf_folder}'...")
+def print_pdfs_clean(folder_name, printer_name):
+    target_dir = os.path.abspath(folder_name)
+    edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
     
-    # Check if the required paths exist
-    if not os.path.exists(adobe_path):
-        print(f"ERROR: Adobe Reader not found at '{adobe_path}'. Please check the ADOBE_READER_PATH.")
-        return
-        
-    if not os.path.isdir(pdf_folder):
-        print(f"ERROR: The folder '{pdf_folder}' was not found. Make sure it's in the same directory as this script.")
+    if not os.path.exists(target_dir):
+        print(f"Error: Folder '{target_dir}' not found.")
         return
 
-    pdf_files = [f for f in os.listdir(pdf_folder) if f.lower().endswith('.pdf')]
-    
-    if not pdf_files:
-        print("No PDF files found in the folder.")
-        return
-        
-    print(f"Found {len(pdf_files)} PDF(s) to print. Starting print jobs...")
-    
-    for filename in pdf_files:
-        filepath = os.path.join(pdf_folder, filename)
-        
-        # The command for Windows uses the /t switch for printing
-        # "AcroRd32.exe" /t "path\to\file.pdf" "Printer Name"
-        command = f'"{adobe_path}" /t "{filepath}" "{printer}"'
-        
-        print(f"Sending to printer: {filename}")
-        subprocess.run(command, shell=True)
-        
-        # Wait a few seconds between print jobs to avoid overwhelming the printer spooler
-        time.sleep(5) 
-        
-    print("\n✅ All print jobs have been sent to the queue.")
+    # 1. Get current default printer to restore later
+    try:
+        current_default = subprocess.check_output(
+            "wmic printer where default='TRUE' get name", shell=True
+        ).decode().split('\n')[1].strip()
+    except:
+        current_default = None
 
+    # 2. Set the target printer as default
+    print(f"Setting printer to: {printer_name}")
+    subprocess.run(f'wmic printer where name="{printer_name}" call setdefaultprinter', shell=True, capture_output=True)
+
+    # 3. Get file list
+    files = [f for f in os.listdir(target_dir) if f.lower().endswith('.pdf')]
+    total = len(files)
+    print(f"Found {total} PDFs. Starting quiet batch print...")
+
+    # Edge sandbox profile to prevent 'stacking'
+    temp_profile = os.path.join(os.environ['TEMP'], 'edge_batch_print')
+
+    try:
+        for index, file in enumerate(files):
+            file_path = os.path.join(target_dir, file)
+            print(f"[{index + 1}/{total}] Printing: {file}", end='\r')
+            
+            try:
+                # Launch Edge with 'Quiet' flags
+                subprocess.run([
+                    edge_path, 
+                    "--headless", 
+                    "--disable-gpu",
+                    "--log-level=3", # Suppresses the 'ERROR:chrome' noise
+                    f"--user-data-dir={temp_profile}",
+                    "--print-to-default", 
+                    file_path
+                ], 
+                stdout=subprocess.DEVNULL, # Hides standard output
+                stderr=subprocess.DEVNULL, # Hides those 'ERROR:chrome' logs
+                timeout=30)
+                
+                # Small delay to allow the printer spooler to catch up
+                time.sleep(2) 
+
+            except subprocess.TimeoutExpired:
+                print(f"\nTimed out on: {file}")
+            except Exception as e:
+                print(f"\nError printing {file}: {e}")
+
+    except KeyboardInterrupt:
+        print("\n\nProcess stopped by user.")
+    
+    finally:
+        # 4. Restore the original printer
+        if current_default:
+            print(f"\nRestoring system default printer to: {current_default}")
+            subprocess.run(f'wmic printer where name="{current_default}" call setdefaultprinter', shell=True, capture_output=True)
+        print("Done.")
 
 if __name__ == "__main__":
-    print_all_pdfs_in_folder(PDF_FOLDER_NAME, ADOBE_READER_PATH, PRINTER_NAME)
+    # SET YOUR INFO HERE
+    MY_FOLDER = "invoices_2026-01-31"
+    # Make sure this name matches exactly what you saw in 'wmic printer get name'
+    MY_PRINTER = "EPSON AM-C4000 Series" 
+    
+    print_pdfs_clean(MY_FOLDER, MY_PRINTER)

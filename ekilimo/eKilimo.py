@@ -16,7 +16,9 @@ transporters = {
     "LUSUNGU": "3f7eefca-3e29-11f0-8ea2-051127d1cd34",
     "FMW": "048e16b9-3e28-11f0-8ea2-3b7d729ed3cb",
     "3G": "33f5a1ee-6639-11f0-ad43-51f5884856fa",
-    "NORTHMEID": "52873395-c8a0-11f0-a596-751bd3f7e111"
+    "NORTHMEID": "52873395-c8a0-11f0-a596-751bd3f7e111",
+    "PRAYELLA": "6de7537f-fc38-11f0-b4f9-c3a3c5dbee4e",
+    "NSANTUWI": "de3ce0dc-ffaa-11f0-84aa-5f5a04043bab",
 }
 
 def read_and_convert_to_json(file_path):
@@ -71,14 +73,14 @@ def read_and_convert_to_json(file_path):
                 print("Send data row number ", index+2, " to DataStore for sheet ", "with request ", json_obj," \n")
                 try:
                     response = sendData(get_url(namespace=namespace_value), json_obj)
-
+                    # print("Response Status Code: ", response.status_code)
                     jsonResponse = response.json()
 
-                    while(str(jsonResponse.get("statusCode", "")) == "24001") and str(jsonResponse.get("description", "")).lower().find("already exist") != -1:
-                        alterData(json_obj, namespace_value, jsonResponse.get("description", ""))
-                        print("Resending altered data row number ", index+2, " to DataStore for sheet ", namespace_value, " with request ", json_obj," \n")
-                        response = sendData(get_url(namespace=namespace_value), json_obj)
-                        jsonResponse = response.json()
+                    # while(str(jsonResponse.get("statusCode", "")) == "24001") and str(jsonResponse.get("description", "")).lower().find("already exist") != -1:
+                    #     alterData(json_obj, namespace_value, jsonResponse.get("description", ""))
+                    #     print("Resending altered data row number ", index+2, " to DataStore for sheet ", namespace_value, " with request ", json_obj," \n")
+                    #     response = sendData(get_url(namespace=namespace_value), json_obj)
+                    #     jsonResponse = response.json()
 
                     print("Sent data: ", jsonResponse)
 
@@ -158,11 +160,13 @@ def create_json_from_row(row_data, namespace_value):
     def get_val(col_name, default=""):
         val = row_data.get(col_name)
         return val if pd.notna(val) else default
+
+    transporter=str(get_val("transporter")).strip(' \t\n\r')
     
     if namespace_value == 'driver':
         phoneNumber = str(get_val("phone")).strip(' \t\n\r')
         json_object = {
-            "transporterUid": transporters[get_val("transporter")],
+            "transporterUid": transporters[transporter],
             "name":  str(get_val("name")).strip(' \t\n\r'),
             "gender": str(get_val("gender")).strip(' \t\n\r'),
             "phone": phoneNumber if phoneNumber.startswith('0') else f'0{phoneNumber}',
@@ -170,7 +174,7 @@ def create_json_from_row(row_data, namespace_value):
         }
     else:
         json_object = {
-            "transporterUid": transporters[get_val("transporter")],
+            "transporterUid": transporters[transporter],
             "vehicles": [
                 {
                     "vehicleType": str(get_val("vehicleType")).strip(' \t\n\r'),
